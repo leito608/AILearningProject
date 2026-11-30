@@ -244,10 +244,186 @@ def demo_windowed_memory():
         ]
         print(f" [Remembers: {facts_in_memory}]")
 
-    
+def demo_summary_memory_1():
+    print("=" * 60)
+    print("SUMMARY MEMORY")
+    print("Keep a summary of the conversation in memory")
+    print("=" * 60)
+
+    #simulate a long conversation with summary memory
+    conversation_so_far = """
+    User introduced themselves as Paulo, an AI engineer living in Seattle with 2 cats.
+    User asked about LangChain and learned it's a framework for building conversational AI applications.
+    User asked about memory types: buffer, window and summary memory.
+    User expressed interest in building a chatbot with persistent memory.
+    """
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", """You are a helpful coding assistant. Here's a summary of the conversation so far:
+             {summary} 
+             Use this context to maintain continuity in the conversation.
+             """),
+            MessagesPlaceholder(variable_name="history"),
+            ("human", "{input}"),
+        ]
+    )
+    chain = prompt | llm | StrOutputParser()
+
+    print("\nUsing summary context:")
+    print(f"Summary: {conversation_so_far[:50]}...")
+
+    response = chain.invoke(
+        {"summary": conversation_so_far,
+         "history": [],
+         "input": "Base on our conversation, what should I build next?"}
+
+    )
+    print(f"AI: {response}")
+    print("\n---Generating summary---")
+    summarize_prompt = ChatPromptTemplate.from_template(
+            ("""Summarize this conversation in 2-3 sentences, preserving key facts about the user:
+            {conversaion}
+            Summary:""")
+    )
+    summarize_chain = summarize_prompt | llm | StrOutputParser()
+    sample_history = """
+    Human: Hi, I'm learning Python.
+    AI: Great! Python is a versatile language. What would you like to learn today?
+    Human: I want to do machine learning with Python.
+    AI: For ML, you should learn libraries like scikit-learn, TensorFlow, and PyTorch.
+    Human: Thanks! I'll start with scikit-learn.
+    AI: Good choice! It's great for beginners and covers many fundamental ML concepts.
+    """
+    summary_response = summarize_chain.invoke(
+        {"conversaion": sample_history}
+    )
+    print(f"Summary: {summary_response}")
+
+def demo_summary_memory_2():
+    """End-to-end summary memory: auto-summarize old messages, keep recent ones verbatim."""
+
+    print("=" * 60)
+    print("SUMMARY MEMORY")
+    print("Summarize older messages to save tokens")
+    print("=" * 60)
+
+    # --- Setup ---
+    summary_llm = init_chat_model("gemini-3.5-flash-lite",
+                    model_provider="google_genai",
+                    #temperature=0
+                    )
+    chat_llm = init_chat_model("gemini-3.5-flash-lite",
+                    model_provider="google_genai",
+                    #temperature=0.7
+                    )
+
+    # The conversation prompt: summary of old context + recent messages
+    chat_prompt = ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "You are a helpful assistant. Be concise.\n\n"
+                "Summary of earlier conversation:\n{summary}",
+            ),
+            MessagesPlaceholder(variable_name="recent_messages"),
+            ("human", "{input}"),
+        ]
+    )
+
+    chat_chain = chat_prompt | chat_llm | StrOutputParser()
+
+    # The summarization prompt: compress messages into a running summary
+    summarize_prompt = ChatPromptTemplate.from_template(
+        "Condense the current summary and new messages into a single updated summary "
+        "(2-3 sentences). Preserve all key facts about the user.\n\n"
+        "Current summary:\n{current_summary}\n\n"
+        "New messages:\n{new_messages}\n\n"
+        "Updated summary:"
+    )
+
+    summarize_chain = summarize_prompt | summary_llm | StrOutputParser()
+
+    # --- State ---
+    running_summary = ""  # starts empty
+    recent_messages = []  # full message objects
+    MAX_RECENT = 4  # keep last 4 messages (2 exchanges) before summarizing
+
+    # --- Conversation ---
+    exchanges = [
+        "My name is Paulo and I'm from Seattle",
+        "I work as an AI engineer building RAG systems",
+        "I have 2 cats named Luna and Milo",
+        "I'm building a LangChain course for Udemy",
+        "What do you know about me? List everything.",
+    ]
+
+    print(f"\nConfig: keep last {MAX_RECENT} messages, summarize the rest\n")
+
+    for user_input in exchanges:
+        print(f"User: {user_input}")
+
+        # 1. Call the LLM with summary + recent messages + new input
+        response = chat_chain.invoke(
+            {
+                "summary": (
+                    running_summary if running_summary else "No prior conversation."
+                ),
+                "recent_messages": recent_messages,
+                "input": user_input,
+            }
+        )
+        print(f"AI: {response}")
+
+        # 2. Add this exchange to recent messages
+        recent_messages.append(HumanMessage(content=user_input))
+        recent_messages.append(AIMessage(content=response))
+
+        # 3. If recent messages exceed limit, summarize the oldest ones
+        if len(recent_messages) > MAX_RECENT:
+            # Take the oldest messages that will be summarized away
+            messages_to_summarize = recent_messages[:-MAX_RECENT]
+            formatted = "\n".join(
+                f"{'Human' if isinstance(m, HumanMessage) else 'AI'}: {m.content}"
+                for m in messages_to_summarize
+            )
+
+            # Update the running summary
+            running_summary = summarize_chain.invoke(
+                {
+                    "current_summary": (
+                        running_summary if running_summary else "None yet."
+                    ),
+                    "new_messages": formatted,
+                }
+            )
+
+            # Keep only the most recent messages
+            recent_messages = recent_messages[-MAX_RECENT:]
+
+            print(
+                f"  >>> Summarized! Compressed {len(messages_to_summarize)} old messages"
+            )
+            print(f"  >>> Summary: {running_summary}")
+            print(f"  >>> Recent buffer: {len(recent_messages)} messages")
+        print()
+
+    # --- Final state ---
+    print("=" * 60)
+    print("FINAL MEMORY STATE")
+    print("=" * 60)
+    print(f"\nRunning summary (compressed old context):\n  {running_summary}")
+    print(f"\nRecent messages kept verbatim ({len(recent_messages)}):")
+    for msg in recent_messages:
+        role = "Human" if isinstance(msg, HumanMessage) else "AI"
+        print(f"  {role}: {msg.content[:80]}")
+    print("\nKey insight: ALL facts preserved (name, city, job, cats, course)")
+    print("But token cost stays bounded -- old messages are compressed, not deleted!")
+
+
 
 if __name__ == "__main__":
     #demo_basic_memory()
     #demo_multiple_sessions()
     #demo_message_trimming()
-    demo_windowed_memory()
+    #demo_windowed_memory()
+    demo_summary_memory_2()
